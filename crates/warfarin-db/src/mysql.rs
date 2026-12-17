@@ -6,7 +6,7 @@
 //! Runtime queries (`sqlx::query()`) are used throughout because the `HOSxP`
 //! `MySQL` server is only available at runtime, never at compile time.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::{Duration, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{
@@ -31,6 +31,10 @@ use warfarin_core::models::{
 pub const WARFARIN_ICODES: [&str; 3] = ["1600014", "1600013", "1600024"];
 /// INR lab items code.
 pub const INR_LAB_ITEM_CODE: &str = "751";
+/// Maximum time a daily INR report query may run after acquiring a pooled
+/// connection. Pool acquisition has its own 5 s limit; this bounds query
+/// execution so a stalled server cannot leave the report loading forever.
+const DAILY_INR_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -823,7 +827,7 @@ pub async fn get_inr_lab_orders(
   date_to: &str,
 ) -> Result<Vec<InrLabOrder>> {
   let pool = create_pool(config).await?;
-  let rows = sqlx::query(
+  let query = sqlx::query(
     r"
         SELECT
             l.lab_order_number AS lab_no,
@@ -850,10 +854,16 @@ pub async fn get_inr_lab_orders(
   )
   .bind(INR_LAB_ITEM_CODE)
   .bind(date_from)
-  .bind(date_to)
-  .fetch_all(&pool)
-  .await
-  .context("failed to query HOSxP INR lab orders")?;
+  .bind(date_to);
+  let rows = tokio::time::timeout(DAILY_INR_QUERY_TIMEOUT, query.fetch_all(&pool))
+    .await
+    .map_err(|_| {
+      anyhow!(
+        "HOSxP INR lab query timed out after {} seconds",
+        DAILY_INR_QUERY_TIMEOUT.as_secs()
+      )
+    })?
+    .context("failed to query HOSxP INR lab orders")?;
 
   Ok(rows.iter().map(map_inr_lab_order_row).collect())
 }
@@ -915,7 +925,7 @@ pub async fn get_inr_daily_summary(
   date_to: &str,
 ) -> Result<Vec<InrDailySummary>> {
   let pool = create_pool(config).await?;
-  let rows = sqlx::query(
+  let query = sqlx::query(
     r"
         SELECT
             l.order_date,
@@ -932,10 +942,16 @@ pub async fn get_inr_daily_summary(
   )
   .bind(INR_LAB_ITEM_CODE)
   .bind(date_from)
-  .bind(date_to)
-  .fetch_all(&pool)
-  .await
-  .context("failed to query HOSxP daily INR summary")?;
+  .bind(date_to);
+  let rows = tokio::time::timeout(DAILY_INR_QUERY_TIMEOUT, query.fetch_all(&pool))
+    .await
+    .map_err(|_| {
+      anyhow!(
+        "HOSxP daily INR summary query timed out after {} seconds",
+        DAILY_INR_QUERY_TIMEOUT.as_secs()
+      )
+    })?
+    .context("failed to query HOSxP daily INR summary")?;
 
   Ok(
     rows
@@ -975,10 +991,15 @@ pub async fn get_patient_names_by_hns(
   }
   query.push(")");
 
-  let rows = query
-    .build()
-    .fetch_all(&pool)
+  let query = query.build();
+  let rows = tokio::time::timeout(DAILY_INR_QUERY_TIMEOUT, query.fetch_all(&pool))
     .await
+    .map_err(|_| {
+      anyhow!(
+        "HOSxP patient name query timed out after {} seconds",
+        DAILY_INR_QUERY_TIMEOUT.as_secs()
+      )
+    })?
     .context("failed to query HOSxP patient names")?;
 
   Ok(
