@@ -478,6 +478,21 @@ CREATE TABLE wf_drug_interactions (
 
 ---
 
+### Module 8: Daily INR Lab Check (`/inr-today`)
+
+**Purpose:** Check who actually had an INR drawn on a selected date (default today) from `HOSxP` lab orders, instead of relying only on the appointment list, which misses patients whose appointment was never entered. See `INR-DAY-REPORT.md` for the full design.
+
+**Behavior:**
+- Queries `lab_order` (item code `751`) joined to `lab_head` on `order_date`, with `patient.pname`, `fname`, and `lname` converted from TIS-620 to UTF-8 one column at a time.
+- Result status: `lab_head.confirm_report = 'Y'` is reported; any other value, including `NULL`, is pending. The INR value is `lab_order.lab_order_result`.
+- Reconciles each order against `wf_appointments` on the same date by HN: `scheduled` or `completed` means matched; otherwise the row is flagged unscheduled.
+- Lists patients with a `scheduled` appointment but no INR order as expected without an order yet.
+- Stat cards: unique patients, reported orders, pending orders, unscheduled patients. A 30-day daily summary panel shows total, reported, and pending per day.
+- Enrolled patients can open patient detail or the visit form panel; non-enrolled patients are shown as not in the clinic. The day report can be exported as a PDF.
+- Database entry points: `mysql::{get_inr_lab_orders, get_inr_daily_summary, get_patient_names_by_hns}`, `sqlite::{get_all_patients, get_appointments_for_date}`, and the pure `warfarin_core::models::inr_day::build_inr_day_report`.
+
+---
+
 ## TTR Calculation (Time in Therapeutic Range)
 
 Implement the **Rosendaal linear interpolation method** in Rust:
@@ -531,6 +546,15 @@ async fn get_latest_inr(db: State<MySqlPool>, hn: String) -> Result<Option<InrRe
 
 #[tauri::command]
 async fn test_mysql_connection(config: DbConfig) -> Result<bool>
+```
+
+### Daily INR Lab Check Commands
+```rust
+#[tauri::command]
+async fn get_inr_day_report(date: String, state: State<AppState>) -> Result<InrDayReport>
+
+#[tauri::command]
+async fn get_inr_daily_summary(date_from: String, date_to: String, state: State<AppState>) -> Result<Vec<InrDailySummary>>
 ```
 
 ### SQLite Commands
@@ -626,6 +650,7 @@ pub fn suggest_dose(current_dose: f64, inr: f64, target_low: f64, target_high: f
 /                      → redirect to /screening
 /screening             → Module 1: Drug screening from HosXP
 /active                → Module 2: Active patients dashboard
+/inr-today             → Module 8: Daily INR lab check (lab-order driven)
 /patient/:hn           → Module 3: Patient detail
 /slip/:visit_id        → Module 5: Physician slip (print view)
 /reports               → Module 6: Reports
@@ -749,6 +774,7 @@ warfarin-care/
 │   │           ├── mod.rs
 │   │           ├── patient.rs
 │   │           ├── inr.rs
+│   │           ├── inr_day.rs       # daily INR lab check + appointment reconciliation
 │   │           ├── visit.rs         # DoseSchedule, WfVisit, DoseSuggestion, ...
 │   │           ├── appointment.rs
 │   │           ├── alert.rs
@@ -774,6 +800,7 @@ warfarin-care/
 │           ├── patients.rs          # enroll, get_active, update_status
 │           ├── visits.rs            # save_visit, get_visit_history, suggest_dose
 │           ├── inr.rs               # get_inr_history, get_latest_inr
+│           ├── inr_day.rs           # get_inr_day_report, get_inr_daily_summary
 │           ├── appointments.rs      # schedule, update status
 │           ├── alerts.rs            # get_patient_alerts
 │           ├── reports.rs           # TTR, census, adverse events
@@ -796,6 +823,7 @@ warfarin-care/
 │   ├── views/
 │   │   ├── ScreeningView.vue
 │   │   ├── ActiveView.vue
+│   │   ├── InrTodayView.vue           # Module 8: daily INR lab check
 │   │   ├── PatientDetailView.vue
 │   │   ├── SlipView.vue
 │   │   ├── ReportsView.vue
@@ -812,6 +840,8 @@ warfarin-care/
 │   │   │   ├── InrStatusBadge.vue
 │   │   │   ├── TtrBadge.vue
 │   │   │   └── AlertBadge.vue
+│   │   ├── inr-day/
+│   │   │   └── InrDayReport.vue       # Module 8: printable daily INR lab report
 │   │   ├── patient/
 │   │   │   ├── InrTrendChart.vue      # line chart with target band
 │   │   │   ├── DispensingTable.vue
@@ -834,6 +864,7 @@ warfarin-care/
 │   └── types/
 │       ├── patient.ts
 │       ├── inr.ts
+│       ├── inrDay.ts                # daily INR lab check types
 │       ├── visit.ts
 │       ├── appointment.ts
 │       ├── alert.ts
@@ -841,7 +872,8 @@ warfarin-care/
 ├── DESIGN.md
 ├── AGENTS.md
 ├── AGENTS-RUST.md                   # Rust workspace rules + project overrides
-└── CLOUD-SYNC.md                    # Cloud sync implementation spec
+├── CLOUD-SYNC.md                    # Cloud sync implementation spec
+└── INR-DAY-REPORT.md                # Daily INR lab check design + reconciliation rules
 ```
 
 ---
@@ -849,7 +881,7 @@ warfarin-care/
 ## Key Business Rules
 
 1. **Three warfarin icodes**: Always query all three (`1600014`, `1600013`, `1600024`) together. Display strength from `drugitems.strength`.
-2. **Dual INR lab source**: Always merge `lab_order` (via `lab_head`) and `lab_app_order` (via `lab_app_head`) for INR code `751`. Deduplicate by date - prefer `lab_order` if both exist on the same date.
+2. **Dual INR lab source**: Always merge `lab_order` (via `lab_head`) and `lab_app_order` (via `lab_app_head`) for INR code `751`. Deduplicate by date - prefer `lab_order` if both exist on the same date. Per-patient history uses both sources; the daily INR lab check (`/inr-today`) counts in-house `lab_order` rows only (see `INR-DAY-REPORT.md`).
 3. **HosXP is read-only**: Never write to HosXP MySQL. All clinic data lives in SQLite only.
 4. **Alternating dose regimens**: Warfarin is often prescribed on alternating days (e.g. 5 mg Mon/Wed/Fri, 2.5 mg other days). The dose schedule must support per-day (Mon-Sun) entry.
 5. **TTR ≥ 65%** is the international quality benchmark (AHA/ACC guideline). Flag patients below this threshold.
