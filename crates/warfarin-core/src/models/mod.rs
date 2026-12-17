@@ -9,6 +9,7 @@ pub mod audit;
 pub mod auth;
 pub mod dispensing;
 pub mod inr;
+pub mod inr_day;
 pub mod interaction;
 pub mod outcome;
 pub mod patient;
