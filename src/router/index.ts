@@ -16,6 +16,11 @@ const router = createRouter({
       component: () => import('#/views/AppointmentsView.vue'),
     },
     {
+      path: '/inr-today',
+      name: 'inr-today',
+      component: () => import('#/views/InrTodayView.vue'),
+    },
+    {
       path: '/patient/:hn',
       name: 'patient-detail',
       component: () => import('#/views/PatientDetailView.vue'),

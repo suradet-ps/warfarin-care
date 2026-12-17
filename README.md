@@ -81,6 +81,10 @@ Two databases, one ledger, a rhythm that never skips.
   appointments, and alert badges at a glance; the patient detail
   holds the INR trend with the target-range overlay, dose history,
   visit records, the dose calculator, and the timeline.
+- **Verifies** - the daily INR check ("ตรวจ INR วันนี้") reads HOSxP
+  INR lab orders (item code 751) directly, so patients who came for a
+  draw without an appointment still appear; it reconciles them against
+  local appointments and summarises the last 30 days.
 - **Reviews** - pending visits queue for pharmacist and physician
   review and approval; each visit records per-day dose schedules,
   adherence assessment, and a side-effect checklist.

@@ -70,9 +70,25 @@ export function scheduleAverageDose(schedule?: Partial<DoseSchedule> | string | 
   return scheduleWeeklyTotal(schedule) / doseDayKeys.length;
 }
 
+const ISO_DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+const BUDDHIST_ERA_OFFSET = 543;
+
+/**
+ * Formats a date as Thai Buddhist Era `DD/MM/YYYY`.
+ *
+ * Date-only strings (`YYYY-MM-DD`) are read as calendar dates without any
+ * timezone conversion, so `2026-12-17` always displays as `17/12/2569`
+ * regardless of the machine's timezone. Timestamp strings keep local-time
+ * formatting.
+ */
 export function formatThaiDate(value?: string | null): string {
   if (!value) {
     return '-';
+  }
+  const dateOnly = ISO_DATE_ONLY.exec(value.trim());
+  if (dateOnly) {
+    const year = Number(dateOnly[1]) + BUDDHIST_ERA_OFFSET;
+    return `${dateOnly[3]}/${dateOnly[2]}/${year}`;
   }
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
@@ -80,7 +96,7 @@ export function formatThaiDate(value?: string | null): string {
   }
   const day = `${date.getDate()}`.padStart(2, '0');
   const month = `${date.getMonth() + 1}`.padStart(2, '0');
-  const year = date.getFullYear() + 543;
+  const year = date.getFullYear() + BUDDHIST_ERA_OFFSET;
   return `${day}/${month}/${year}`;
 }
 
@@ -112,6 +128,20 @@ export function dateInputYearsAgo(years: number): string {
   const date = new Date();
   date.setFullYear(date.getFullYear() - years);
   return formatDateInput(date);
+}
+
+/**
+ * Shifts an ISO date (`YYYY-MM-DD`) by a whole number of days using UTC
+ * arithmetic so daylight-saving or local timezone offsets cannot move the
+ * result to the wrong calendar day.
+ */
+export function shiftIsoDate(value: string, deltaDays: number): string {
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  date.setUTCDate(date.getUTCDate() + deltaDays);
+  return date.toISOString().slice(0, 10);
 }
 
 export function calculateAge(birthday?: string | null): number | null {

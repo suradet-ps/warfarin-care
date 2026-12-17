@@ -20,6 +20,15 @@ ignore = [
   "RUSTSEC-2025-0081",
   "RUSTSEC-2025-0098",
   "RUSTSEC-2025-0100",
+  # chrono unmaintained, all versions (used directly and by sqlx). No safe
+  # upgrade; migrating to another date library is separate work.
+  { id = "RUSTSEC-2026-0543", reason = "no safe upgrade; chrono is used directly and by sqlx, migration to a maintained date library is separate work" },
+  # zbus_names / zvariant / zvariant_derive were merged into zbus 6.0.0 and
+  # are unmaintained as standalone crates. Pulled in on Linux via
+  # keyring -> secret-service -> zbus 5; no compatible upgrade yet.
+  { id = "RUSTSEC-2026-0370", reason = "unmaintained standalone crate (merged into zbus 6); transitive via keyring/secret-service/zbus 5 on Linux, no compatible upgrade yet" },
+  { id = "RUSTSEC-2026-0371", reason = "unmaintained standalone crate (merged into zbus 6); transitive via keyring/secret-service/zbus 5 on Linux, no compatible upgrade yet" },
+  { id = "RUSTSEC-2026-0372", reason = "unmaintained standalone crate (merged into zbus 6); transitive via keyring/secret-service/zbus 5 on Linux, no compatible upgrade yet" },
 ]
 
 [licenses]

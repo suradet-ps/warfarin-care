@@ -308,9 +308,11 @@ user; a viewer cannot save or modify anything.
 A warfarin clinic reviews 20-50 patients per weekly session. The tool must
 support that workflow, not fight it.
 
-> **Status: PARTIAL.** The `/review` view (pending visit review + approval)
-> and the `/appointments` schedule (grouped by date, overdue tracking) are
-> shipped. The weekly dose review queue and batch operations below are not.
+> **Status: PARTIAL.** The `/review` view (pending visit review + approval),
+> the `/appointments` schedule (grouped by date, overdue tracking), and the
+> `/inr-today` daily INR lab check (lab-order driven, reconciled against
+> appointments; see `INR-DAY-REPORT.md`) are shipped. The weekly dose review
+> queue and batch operations below are not.
 
 - [ ] **Weekly dose review queue.** A `/review` view that auto-populates with
   patients whose next INR due date is within +/-7 days of today, sorted by
@@ -330,7 +332,9 @@ support that workflow, not fight it.
   detail page. Auto-derived from `wf_appointments` where `appt_date = today`
   and `status = scheduled`. *(Partial: `/appointments` shows schedules
   grouped by date with patient counts; INR status and quick links per
-  patient are not included.)*
+  patient are not included. The related `/inr-today` view starts from HOSxP
+  INR lab orders instead of appointments and flags walk-ins, with quick links
+  to enrolled patients.)*
 - [ ] **Quick-filter on active dashboard.** Add filter chips to `/active`:
   "Overdue INR" (>90 days), "Critical INR" (>4.0 or <1.5), "Missed
   appointment", "Low TTR" (<50%). Each chip shows a count badge.

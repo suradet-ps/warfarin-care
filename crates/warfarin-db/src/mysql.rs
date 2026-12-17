@@ -6,7 +6,7 @@
 //! Runtime queries (`sqlx::query()`) are used throughout because the `HOSxP`
 //! `MySQL` server is only available at runtime, never at compile time.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::{Duration, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{
@@ -23,6 +23,7 @@ use warfarin_core::dose::usage_parser::parse_dispensing_usage;
 use warfarin_core::models::{
   dispensing::DispensingRecord,
   inr::InrRecord,
+  inr_day::{InrDailySummary, InrLabOrder, PatientName},
   patient::{HosxpPatient, PatientDrugRecord, SearchFilters, SearchResponse},
 };
 
@@ -30,6 +31,10 @@ use warfarin_core::models::{
 pub const WARFARIN_ICODES: [&str; 3] = ["1600014", "1600013", "1600024"];
 /// INR lab items code.
 pub const INR_LAB_ITEM_CODE: &str = "751";
+/// Maximum time a daily INR report query may run after acquiring a pooled
+/// connection. Pool acquisition has its own 5 s limit; this bounds query
+/// execution so a stalled server cannot leave the report loading forever.
+const DAILY_INR_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -801,4 +806,226 @@ pub async fn get_inr_history(config: &DbConfig, hn: &str) -> Result<Vec<InrRecor
 pub async fn get_latest_inr(config: &DbConfig, hn: &str) -> Result<Option<InrRecord>> {
   let mut history = get_inr_history(config, hn).await?;
   Ok(history.pop())
+}
+
+// ── Daily INR lab report ─────────────────────────────────────────────────────
+
+/// Fetches INR lab orders (`lab_items_code = 751`) whose `order_date` falls
+/// within `[date_from, date_to]` (inclusive, `YYYY-MM-DD`).
+///
+/// The query mirrors the clinic's validated daily report:
+/// - `lab_order` is joined and filtered on the item code because INR lives on
+///   the order line, not on `lab_head`;
+/// - `patient.pname`, `fname`, and `lname` are converted from TIS-620 to UTF-8
+///   one column at a time (concatenating before conversion keeps the bytes
+///   garbled);
+/// - `lab_head.confirm_report = 'Y'` maps to `reported`; any other value,
+///   including `NULL`, is pending.
+pub async fn get_inr_lab_orders(
+  config: &DbConfig,
+  date_from: &str,
+  date_to: &str,
+) -> Result<Vec<InrLabOrder>> {
+  let pool = create_pool(config).await?;
+  let query = sqlx::query(
+    r"
+        SELECT
+            l.lab_order_number AS lab_no,
+            l.vn,
+            l.hn,
+            CONVERT(CONVERT(IFNULL(p.pname, '') USING tis620) USING utf8) AS pname,
+            CONVERT(CONVERT(IFNULL(p.fname, '') USING tis620) USING utf8) AS fname,
+            CONVERT(CONVERT(IFNULL(p.lname, '') USING tis620) USING utf8) AS lname,
+            l.order_date,
+            CAST(l.order_time AS CHAR) AS order_time,
+            l.report_date,
+            CAST(l.report_time AS CHAR) AS report_time,
+            CAST(o.lab_order_result AS CHAR) AS inr_result,
+            CASE WHEN l.confirm_report = 'Y' THEN 1 ELSE 0 END AS reported,
+            l.doctor_code,
+            l.department
+        FROM lab_head l
+        LEFT JOIN patient p ON p.hn = l.hn
+        JOIN lab_order o ON o.lab_order_number = l.lab_order_number
+        WHERE o.lab_items_code = ?
+          AND l.order_date BETWEEN ? AND ?
+        ORDER BY l.order_date ASC, l.order_time ASC, l.lab_order_number ASC
+        ",
+  )
+  .bind(INR_LAB_ITEM_CODE)
+  .bind(date_from)
+  .bind(date_to);
+  let rows = tokio::time::timeout(DAILY_INR_QUERY_TIMEOUT, query.fetch_all(&pool))
+    .await
+    .map_err(|_| {
+      anyhow!(
+        "HOSxP INR lab query timed out after {} seconds",
+        DAILY_INR_QUERY_TIMEOUT.as_secs()
+      )
+    })?
+    .context("failed to query HOSxP INR lab orders")?;
+
+  Ok(rows.iter().map(map_inr_lab_order_row).collect())
+}
+
+/// Maps one daily INR lab report row into an [`InrLabOrder`]. Zero dates
+/// (`0000-00-00`) and blank result text are treated as absent.
+fn map_inr_lab_order_row(row: &MySqlRow) -> InrLabOrder {
+  let optional_date = |column: &str| {
+    get_optional_date_string(row, column).filter(|value| !value.is_empty() && value != "0000-00-00")
+  };
+  let optional_text =
+    |column: &str| get_optional_string(row, column).filter(|v| !v.trim().is_empty());
+  let inr_result = get_optional_string(row, "inr_result")
+    .map(|value| value.trim().to_string())
+    .filter(|value| !value.is_empty());
+  let reported = row
+    .try_get::<i64, _>("reported")
+    .is_ok_and(|value| value != 0);
+
+  InrLabOrder {
+    lab_no: get_optional_string(row, "lab_no").unwrap_or_default(),
+    vn: optional_text("vn"),
+    hn: get_optional_string(row, "hn").unwrap_or_default(),
+    pname: row
+      .try_get::<Option<String>, _>("pname")
+      .ok()
+      .flatten()
+      .unwrap_or_default(),
+    fname: row
+      .try_get::<Option<String>, _>("fname")
+      .ok()
+      .flatten()
+      .unwrap_or_default(),
+    lname: row
+      .try_get::<Option<String>, _>("lname")
+      .ok()
+      .flatten()
+      .unwrap_or_default(),
+    order_date: optional_date("order_date").unwrap_or_default(),
+    order_time: optional_text("order_time"),
+    report_date: optional_date("report_date"),
+    report_time: optional_text("report_time"),
+    inr_result,
+    reported,
+    doctor_code: optional_text("doctor_code"),
+    department: optional_text("department"),
+  }
+}
+
+/// Returns per-day INR order counts for `order_date` within
+/// `[date_from, date_to]` (inclusive), newest first.
+///
+/// `pending` uses a NULL-safe `CASE` so `total_orders = reported + pending`
+/// even when `confirm_report` is `NULL` (a bare `confirm_report <> 'Y'`
+/// comparison would drop those rows from the pending count).
+pub async fn get_inr_daily_summary(
+  config: &DbConfig,
+  date_from: &str,
+  date_to: &str,
+) -> Result<Vec<InrDailySummary>> {
+  let pool = create_pool(config).await?;
+  let query = sqlx::query(
+    r"
+        SELECT
+            l.order_date,
+            COUNT(*) AS total_orders,
+            COUNT(CASE WHEN l.confirm_report = 'Y' THEN 1 END) AS reported,
+            COUNT(CASE WHEN l.confirm_report = 'Y' THEN NULL ELSE 1 END) AS pending
+        FROM lab_head l
+        JOIN lab_order o ON o.lab_order_number = l.lab_order_number
+        WHERE o.lab_items_code = ?
+          AND l.order_date BETWEEN ? AND ?
+        GROUP BY l.order_date
+        ORDER BY l.order_date DESC
+        ",
+  )
+  .bind(INR_LAB_ITEM_CODE)
+  .bind(date_from)
+  .bind(date_to);
+  let rows = tokio::time::timeout(DAILY_INR_QUERY_TIMEOUT, query.fetch_all(&pool))
+    .await
+    .map_err(|_| {
+      anyhow!(
+        "HOSxP daily INR summary query timed out after {} seconds",
+        DAILY_INR_QUERY_TIMEOUT.as_secs()
+      )
+    })?
+    .context("failed to query HOSxP daily INR summary")?;
+
+  Ok(
+    rows
+      .iter()
+      .map(|row| InrDailySummary {
+        date: get_optional_date_string(row, "order_date").unwrap_or_default(),
+        total_orders: row.try_get::<i64, _>("total_orders").unwrap_or(0),
+        reported: row.try_get::<i64, _>("reported").unwrap_or(0),
+        pending: row.try_get::<i64, _>("pending").unwrap_or(0),
+      })
+      .collect(),
+  )
+}
+
+/// Fetches decoded patient names for the given HNs. Used to label patients
+/// who are scheduled but have no INR lab order yet.
+pub async fn get_patient_names_by_hns(
+  config: &DbConfig,
+  hns: &[String],
+) -> Result<HashMap<String, PatientName>> {
+  if hns.is_empty() {
+    return Ok(HashMap::new());
+  }
+  let pool = create_pool(config).await?;
+  let mut query = QueryBuilder::<MySql>::new(
+    "SELECT p.hn, \
+            CONVERT(CONVERT(IFNULL(p.pname, '') USING tis620) USING utf8) AS pname, \
+            CONVERT(CONVERT(IFNULL(p.fname, '') USING tis620) USING utf8) AS fname, \
+            CONVERT(CONVERT(IFNULL(p.lname, '') USING tis620) USING utf8) AS lname \
+     FROM patient p WHERE p.hn IN (",
+  );
+  {
+    let mut separated = query.separated(", ");
+    for hn in hns {
+      separated.push_bind(hn);
+    }
+  }
+  query.push(")");
+
+  let query = query.build();
+  let rows = tokio::time::timeout(DAILY_INR_QUERY_TIMEOUT, query.fetch_all(&pool))
+    .await
+    .map_err(|_| {
+      anyhow!(
+        "HOSxP patient name query timed out after {} seconds",
+        DAILY_INR_QUERY_TIMEOUT.as_secs()
+      )
+    })?
+    .context("failed to query HOSxP patient names")?;
+
+  Ok(
+    rows
+      .iter()
+      .map(|row| {
+        let hn = get_optional_string(row, "hn").unwrap_or_default();
+        let name = PatientName {
+          pname: row
+            .try_get::<Option<String>, _>("pname")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+          fname: row
+            .try_get::<Option<String>, _>("fname")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+          lname: row
+            .try_get::<Option<String>, _>("lname")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        };
+        (hn, name)
+      })
+      .collect(),
+  )
 }

@@ -16,6 +16,7 @@ const pageTitle = computed(() => {
     '/screening': 'คัดกรองผู้ป่วย',
     '/active': 'ผู้ป่วยคลินิกวาร์ฟาริน',
     '/appointments': 'การนัดหมาย',
+    '/inr-today': 'ตรวจ INR วันนี้',
     '/review': 'ตรวจสอบการบันทึก',
     '/reports': 'รายงาน',
     '/settings': 'ตั้งค่าระบบ',

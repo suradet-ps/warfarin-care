@@ -116,7 +116,22 @@ async function isBlankImage(imageData: string): Promise<boolean> {
   return true;
 }
 
-async function buildPdfFromTargets(targets: HTMLElement[]): Promise<jsPDF> {
+const RENDER_CHANGED_MESSAGE = 'รายงานเปลี่ยนหรือถูกปิดระหว่างส่งออก กรุณาลองใหม่อีกครั้ง';
+
+export interface PdfExportOptions {
+  /**
+   * Returns a key describing the selection currently rendered in the capture
+   * target. When provided, export fails if the key changes between the click
+   * and writing the file, so a saved PDF cannot contain a different date,
+   * filter, or row set than the one the operator started with.
+   */
+  selectionKey?: () => string;
+}
+
+async function buildPdfFromTargets(
+  targets: HTMLElement[],
+  ensureSelectionUnchanged: () => void,
+): Promise<jsPDF> {
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -128,14 +143,26 @@ async function buildPdfFromTargets(targets: HTMLElement[]): Promise<jsPDF> {
 
   const captures = await Promise.all(
     targets.map(async (target) => {
+      ensureSelectionUnchanged();
+      const beforeCapture = target.getBoundingClientRect();
+      if (beforeCapture.width <= 0 || beforeCapture.height <= 0) {
+        throw new Error(RENDER_CHANGED_MESSAGE);
+      }
       const imageData = await captureElementImage(target);
       if (await isBlankImage(imageData)) {
         throw new Error('ไม่สามารถสร้างภาพรายงานได้ (ภาพว่างเปล่า)');
       }
+      ensureSelectionUnchanged();
       const rect = target.getBoundingClientRect();
+      // A target that was detached or collapsed while capturing would give
+      // NaN geometry to addImage; fail through the normal error path instead.
+      if (rect.width <= 0 || rect.height <= 0) {
+        throw new Error(RENDER_CHANGED_MESSAGE);
+      }
       return { imageData, rect };
     }),
   );
+  ensureSelectionUnchanged();
 
   captures.forEach(({ imageData, rect }, index) => {
     if (index > 0) {
@@ -153,7 +180,11 @@ async function buildPdfFromTargets(targets: HTMLElement[]): Promise<jsPDF> {
  * and saves it as an A4 PDF via the system save dialog. Returns true when
  * a file was written.
  */
-export function usePdfExport(captureElement: Ref<HTMLElement | null>, pageSelector?: string) {
+export function usePdfExport(
+  captureElement: Ref<HTMLElement | null>,
+  pageSelector?: string,
+  options: PdfExportOptions = {},
+) {
   const exporting = ref(false);
   const error = ref<string | null>(null);
 
@@ -166,8 +197,19 @@ export function usePdfExport(captureElement: Ref<HTMLElement | null>, pageSelect
     exporting.value = true;
     error.value = null;
 
+    // Snapshot the selection synchronously at click time so any change made
+    // while the dialog or capture is pending aborts the export.
+    const { selectionKey } = options;
+    const initialSelectionKey = selectionKey ? selectionKey() : null;
+    const ensureSelectionUnchanged = () => {
+      if (selectionKey && selectionKey() !== initialSelectionKey) {
+        throw new Error(RENDER_CHANGED_MESSAGE);
+      }
+    };
+
     try {
       await waitForStableCapture();
+      ensureSelectionUnchanged();
 
       const filePath = await save({
         defaultPath: fileName,
@@ -177,6 +219,7 @@ export function usePdfExport(captureElement: Ref<HTMLElement | null>, pageSelect
       if (!filePath) {
         return false;
       }
+      ensureSelectionUnchanged();
 
       const targets = pageSelector
         ? Array.from(container.querySelectorAll<HTMLElement>(pageSelector))
@@ -185,7 +228,8 @@ export function usePdfExport(captureElement: Ref<HTMLElement | null>, pageSelect
         throw new Error('รายงานยังไม่พร้อมส่งออก (ไม่พบหน้าพิมพ์)');
       }
 
-      const pdf = await buildPdfFromTargets(targets);
+      const pdf = await buildPdfFromTargets(targets, ensureSelectionUnchanged);
+      ensureSelectionUnchanged();
       const bytes = new Uint8Array(pdf.output('arraybuffer'));
       await invoke('save_slip_pdf', {
         path: ensurePdfExtension(filePath),

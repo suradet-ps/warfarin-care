@@ -17,8 +17,9 @@ warfarin-core = { path = "../warfarin-core" }
 # compile time for either MySQL (HOSxP) or the local SQLite store.
 sqlx = { version = "0.9", features = ["mysql", "sqlite", "runtime-tokio", "chrono", "macros"] }
 
-# Async primitives used by the MySQL pool cache (tokio::sync::RwLock).
-tokio = { version = "1", features = ["sync"] }
+# Async primitives used by the MySQL pool cache (tokio::sync::RwLock) and
+# query deadlines (tokio::time::timeout) in the daily INR report queries.
+tokio = { version = "1", features = ["sync", "time"] }
 
 # Error propagation and date math used across both data sources.
 anyhow = "1"

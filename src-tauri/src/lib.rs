@@ -38,6 +38,7 @@ use commands::{
     logout, reset_user_password, set_user_active, set_user_role, setup_admin,
   },
   inr::{get_inr_history, get_latest_inr},
+  inr_day::{get_inr_daily_summary, get_inr_day_report},
   interaction::{
     add_drug_interaction, check_patient_interactions, delete_drug_interaction,
     get_all_drug_interactions, get_patient_drug_interactions, search_hosxp_drugs,
@@ -234,6 +235,8 @@ pub fn run() -> tauri::Result<()> {
       get_mysql_config_status,
       get_inr_history,
       get_latest_inr,
+      get_inr_day_report,
+      get_inr_daily_summary,
       schedule_appointment,
       calculate_ttr,
       calculate_clinic_ttr,
