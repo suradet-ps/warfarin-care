@@ -171,11 +171,22 @@ Both commands require an authenticated session. They return an error when
 from local data. If only the name lookup for the expected list fails, the
 report still renders and those rows fall back to showing the HN.
 
+Date parsing and summary range validation are pure core helpers
+(`warfarin_core::models::inr_day::{parse_iso_date, validate_summary_date_range}`),
+so both the commands and non-Tauri tests share the same rules. The summary
+accepts at most 366 inclusive days.
+
 Data access lives in `warfarin-db`:
 
 - `mysql::get_inr_lab_orders` and `mysql::get_inr_daily_summary`
 - `mysql::get_patient_names_by_hns` (same TIS-620 conversion rules)
 - `sqlite::get_appointments_for_date` (`scheduled` and `completed`, not deleted)
+
+Each of the three new `HOSxP` queries runs under a 15 second deadline
+(`tokio::time::timeout`) after the pooled connection is acquired. The two
+mandatory queries (lab orders and daily summary) fail with a timeout error
+that the UI shows; a timed-out name lookup falls back to HN labels without
+hiding the lab rows.
 
 The command in `src-tauri/src/commands/inr_day.rs` only wires those calls
 together and hands the data to `build_inr_day_report`.
@@ -204,9 +215,29 @@ Sidebar entry "ตรวจ INR วันนี้" between "การนัด�
   an INR order have no appointment on that date.
 - **Expected list**: below the table, listing scheduled patients without an
   INR order yet, with a link to their detail page.
+- **Critical-result banner**: reported results above 5.0 or below 1.5 show a
+  persistent top-of-screen alert bar (`CriticalInrBanner.vue`) with the HN,
+  patient name, value, and a direct link to the patient record for enrolled
+  patients. It is derived from the unfiltered report rows, so table filters
+  cannot hide it.
+- **Patient-bound visit form**: the visit panel is keyed by HN, so switching
+  patients mounts a fresh form and one patient's draft can never carry over
+  to another patient. Reopening the panel for the same patient keeps the
+  draft. The active dashboard uses the same key.
 - **PDF export**: A4 report with the day's rows, status strip, page breaks,
   and signature lines, following the same print pattern as the appointment
-  day report.
+  day report. The print timestamp is stamped at export time, and if the
+  remaining rows fill a page without room for the signature footer, a
+  footer-only final page is added so the signature lines are never dropped.
+- **Export selection guard**: `usePdfExport` snapshots a selection key when
+  export starts and aborts with an error if the date, filters, or rows change
+  before the file is written. It also rejects capture targets with zero width
+  or height, so a report re-rendered during capture cannot produce a page with
+  invalid geometry. The appointment day report passes the same selection key.
+
+Date-only strings (`YYYY-MM-DD`) are formatted as calendar dates in
+`formatThaiDate` without timezone conversion, so the displayed day always
+matches the selected date; timestamp strings keep local-time formatting.
 
 ## Limitations and deliberate choices
 

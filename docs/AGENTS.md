@@ -488,8 +488,9 @@ CREATE TABLE wf_drug_interactions (
 - Reconciles each order against `wf_appointments` on the same date by HN: `scheduled` or `completed` means matched; otherwise the row is flagged unscheduled.
 - Lists patients with a `scheduled` appointment but no INR order as expected without an order yet.
 - Stat cards: unique patients, reported orders, pending orders, unscheduled patients. A 30-day daily summary panel shows total, reported, and pending per day.
-- Enrolled patients can open patient detail or the visit form panel; non-enrolled patients are shown as not in the clinic. The day report can be exported as a PDF.
-- Database entry points: `mysql::{get_inr_lab_orders, get_inr_daily_summary, get_patient_names_by_hns}`, `sqlite::{get_all_patients, get_appointments_for_date}`, and the pure `warfarin_core::models::inr_day::build_inr_day_report`.
+- Enrolled patients can open patient detail or the visit form panel (keyed by HN so drafts never carry between patients); non-enrolled patients are shown as not in the clinic. The day report can be exported as a PDF.
+- Reported results above 5.0 or below 1.5 show a persistent top-of-screen banner with HN and a patient link, derived from unfiltered rows.
+- Database entry points: `mysql::{get_inr_lab_orders, get_inr_daily_summary, get_patient_names_by_hns}` (each query bounded by a 15 s deadline), `sqlite::{get_all_patients, get_appointments_for_date}`, and the pure `warfarin_core::models::inr_day::{build_inr_day_report, parse_iso_date, validate_summary_date_range}`.
 
 ---
 
@@ -841,6 +842,7 @@ warfarin-care/
 │   │   │   ├── TtrBadge.vue
 │   │   │   └── AlertBadge.vue
 │   │   ├── inr-day/
+│   │   │   ├── CriticalInrBanner.vue  # Module 8: persistent critical-result alert bar
 │   │   │   └── InrDayReport.vue       # Module 8: printable daily INR lab report
 │   │   ├── patient/
 │   │   │   ├── InrTrendChart.vue      # line chart with target band
