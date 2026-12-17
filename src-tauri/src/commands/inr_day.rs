@@ -5,14 +5,16 @@
 //! `lab_items_code = 751`), which is the operational truth on a clinic day.
 //! Local `wf_patients` and `wf_appointments` add enrollment context and the
 //! scheduled/walk-in comparison. The reconciliation itself is pure and lives
-//! in `warfarin_core::models::inr_day`.
+//! in `warfarin_core::models::inr_day`, together with the date parsing and
+//! summary range validation.
 
 use std::collections::{BTreeSet, HashMap};
 
-use chrono::NaiveDate;
 use tauri::State;
 
-use warfarin_core::models::inr_day::{InrDailySummary, InrDayReport, build_inr_day_report};
+use warfarin_core::models::inr_day::{
+  InrDailySummary, InrDayReport, build_inr_day_report, parse_iso_date, validate_summary_date_range,
+};
 use warfarin_db::{
   mysql::{
     DbConfig, get_inr_daily_summary as db_get_inr_daily_summary, get_inr_lab_orders,
@@ -20,14 +22,6 @@ use warfarin_db::{
   },
   sqlite::{AppState, get_all_patients, get_appointments_for_date},
 };
-
-/// Upper bound for the per-day summary range (inclusive days).
-const MAX_SUMMARY_DAYS: i64 = 366;
-
-fn parse_iso_date(value: &str, label: &str) -> Result<NaiveDate, String> {
-  NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
-    .map_err(|_| format!("invalid {label}: {value}"))
-}
 
 async fn require_mysql_config(state: &AppState) -> Result<DbConfig, String> {
   crate::commands::settings::get_mysql_config_internal(&state.pool)
@@ -47,8 +41,7 @@ pub async fn get_inr_day_report(
   state: State<'_, AppState>,
 ) -> Result<InrDayReport, String> {
   state.require_auth().await?;
-  let day = parse_iso_date(&date, "report date")?;
-  let day_text = day.format("%Y-%m-%d").to_string();
+  let day_text = parse_iso_date(&date, "report date").map_err(|e| e.to_string())?;
   let config = require_mysql_config(&state).await?;
 
   let orders = get_inr_lab_orders(&config, &day_text, &day_text)
@@ -62,7 +55,8 @@ pub async fn get_inr_day_report(
     .map_err(|e| e.to_string())?;
 
   // Decode names for patients who are scheduled but have no INR order yet.
-  // A name lookup failure must not hide the lab list, so fall back to the HN.
+  // A name lookup failure (including a query timeout) must not hide the lab
+  // list, so fall back to the HN.
   let lab_hns: BTreeSet<&str> = orders.iter().map(|order| order.hn.as_str()).collect();
   let missing_hns: Vec<String> = appointments
     .iter()
@@ -97,22 +91,9 @@ pub async fn get_inr_daily_summary(
   state: State<'_, AppState>,
 ) -> Result<Vec<InrDailySummary>, String> {
   state.require_auth().await?;
-  let from = parse_iso_date(&date_from, "summary start date")?;
-  let to = parse_iso_date(&date_to, "summary end date")?;
-  if from > to {
-    return Err("summary start date must be on or before end date".to_string());
-  }
-  if (to - from).num_days() >= MAX_SUMMARY_DAYS {
-    return Err(format!(
-      "summary range must not exceed {MAX_SUMMARY_DAYS} days"
-    ));
-  }
+  let (from, to) = validate_summary_date_range(&date_from, &date_to).map_err(|e| e.to_string())?;
   let config = require_mysql_config(&state).await?;
-  db_get_inr_daily_summary(
-    &config,
-    &from.format("%Y-%m-%d").to_string(),
-    &to.format("%Y-%m-%d").to_string(),
-  )
-  .await
-  .map_err(|e| format!("failed to load HOSxP daily INR summary: {e:#}"))
+  db_get_inr_daily_summary(&config, &from, &to)
+    .await
+    .map_err(|e| format!("failed to load HOSxP daily INR summary: {e:#}"))
 }
