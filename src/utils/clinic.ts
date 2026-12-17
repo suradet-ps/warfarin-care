@@ -114,6 +114,20 @@ export function dateInputYearsAgo(years: number): string {
   return formatDateInput(date);
 }
 
+/**
+ * Shifts an ISO date (`YYYY-MM-DD`) by a whole number of days using UTC
+ * arithmetic so daylight-saving or local timezone offsets cannot move the
+ * result to the wrong calendar day.
+ */
+export function shiftIsoDate(value: string, deltaDays: number): string {
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  date.setUTCDate(date.getUTCDate() + deltaDays);
+  return date.toISOString().slice(0, 10);
+}
+
 export function calculateAge(birthday?: string | null): number | null {
   if (!birthday) {
     return null;

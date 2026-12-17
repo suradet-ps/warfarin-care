@@ -6,6 +6,7 @@ import {
   FileText,
   Search,
   Settings,
+  TestTubes,
   Users,
 } from 'lucide-vue-next';
 import { computed, onMounted } from 'vue';
@@ -25,6 +26,7 @@ const baseNavItems = [
   { name: 'screening', label: 'คัดกรอง', icon: Search, path: '/screening' },
   { name: 'active', label: 'ผู้ป่วยทั้งหมด', icon: Users, path: '/active' },
   { name: 'appointments', label: 'การนัดหมาย', icon: CalendarDays, path: '/appointments' },
+  { name: 'inr-today', label: 'ตรวจ INR วันนี้', icon: TestTubes, path: '/inr-today' },
   { name: 'review', label: 'ตรวจสอบ', icon: ClipboardCheck, path: '/review' },
   { name: 'reports', label: 'รายงาน', icon: BarChart3, path: '/reports' },
   { name: 'audit', label: 'Audit Trail', icon: FileText, path: '/audit' },
