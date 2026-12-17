@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{appointment::WfAppointment, patient::WfPatient};
@@ -18,10 +19,106 @@ pub const CRITICAL_INR_LOW: f64 = 1.5;
 /// Universal critical-high INR threshold shared with the alert engine and the
 /// `InrStatusBadge` component.
 pub const CRITICAL_INR_HIGH: f64 = 4.0;
+/// Maximum inclusive span for the per-day summary range, in days.
+pub const MAX_SUMMARY_RANGE_DAYS: i64 = 366;
 
 /// Appointment statuses that still mean "this patient had an appointment
 /// today" when matching a lab order.
 const ACTIVE_APPOINTMENT_STATUSES: [&str; 2] = ["scheduled", "completed"];
+
+/// Errors returned by the daily INR date helpers.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InrDateError {
+  /// The value is not a valid `YYYY-MM-DD` calendar date.
+  #[error("invalid {label}: {value}")]
+  InvalidDate {
+    /// Name of the value shown in the message (for example `report date`).
+    label: String,
+    /// The rejected input.
+    value: String,
+  },
+  /// The summary range starts after its end date.
+  #[error("summary start date must be on or before end date")]
+  RangeReversed,
+  /// The inclusive summary range is longer than [`MAX_SUMMARY_RANGE_DAYS`].
+  #[error("summary range must not exceed {MAX_SUMMARY_RANGE_DAYS} days")]
+  RangeTooLong,
+}
+
+/// Parses a trimmed `YYYY-MM-DD` calendar date.
+fn parse_date(value: &str) -> Option<NaiveDate> {
+  NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok()
+}
+
+/// Parses an ISO calendar date (`YYYY-MM-DD`) and returns it in canonical
+/// form. `label` names the value in error messages (for example
+/// `"report date"`).
+///
+/// # Errors
+///
+/// Returns [`InrDateError::InvalidDate`] when `value` is not a valid
+/// `YYYY-MM-DD` date.
+///
+/// # Examples
+///
+/// ```rust
+/// use warfarin_core::models::inr_day::parse_iso_date;
+///
+/// assert_eq!(parse_iso_date(" 2026-12-17 ", "report date"), Ok("2026-12-17".to_string()));
+/// assert!(parse_iso_date("17/12/2026", "report date").is_err());
+/// ```
+pub fn parse_iso_date(value: &str, label: &str) -> Result<String, InrDateError> {
+  parse_date(value)
+    .map(|date| date.format("%Y-%m-%d").to_string())
+    .ok_or_else(|| InrDateError::InvalidDate {
+      label: label.to_string(),
+      value: value.to_string(),
+    })
+}
+
+/// Validates an inclusive summary date range and returns the canonical
+/// `(from, to)` strings.
+///
+/// The span is the difference in days, so a range of `from == to` has a span
+/// of 0 and the largest accepted range is [`MAX_SUMMARY_RANGE_DAYS`] inclusive
+/// days.
+///
+/// # Errors
+///
+/// Returns [`InrDateError::InvalidDate`] when either bound is not a valid
+/// `YYYY-MM-DD` date, [`InrDateError::RangeReversed`] when `from` is after
+/// `to`, and [`InrDateError::RangeTooLong`] when the inclusive span exceeds
+/// [`MAX_SUMMARY_RANGE_DAYS`].
+///
+/// # Examples
+///
+/// ```rust
+/// use warfarin_core::models::inr_day::validate_summary_date_range;
+///
+/// let range = validate_summary_date_range("2026-11-18", "2026-12-17");
+/// assert_eq!(range, Ok(("2026-11-18".to_string(), "2026-12-17".to_string())));
+/// assert!(validate_summary_date_range("2026-12-18", "2026-12-17").is_err());
+/// ```
+pub fn validate_summary_date_range(from: &str, to: &str) -> Result<(String, String), InrDateError> {
+  let from_date = parse_date(from).ok_or_else(|| InrDateError::InvalidDate {
+    label: "summary start date".to_string(),
+    value: from.to_string(),
+  })?;
+  let to_date = parse_date(to).ok_or_else(|| InrDateError::InvalidDate {
+    label: "summary end date".to_string(),
+    value: to.to_string(),
+  })?;
+  if from_date > to_date {
+    return Err(InrDateError::RangeReversed);
+  }
+  if (to_date - from_date).num_days() >= MAX_SUMMARY_RANGE_DAYS {
+    return Err(InrDateError::RangeTooLong);
+  }
+  Ok((
+    from_date.format("%Y-%m-%d").to_string(),
+    to_date.format("%Y-%m-%d").to_string(),
+  ))
+}
 
 /// Name columns decoded from `HOSxP` (`patient.pname`, `fname`, `lname`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -956,5 +1053,49 @@ mod tests {
       lname: String::new(),
     };
     assert_eq!(empty.full_name(), "");
+  }
+
+  #[test]
+  fn parse_iso_date_accepts_trimmed_iso_dates_and_rejects_everything_else() {
+    assert_eq!(
+      parse_iso_date(" 2026-12-17 ", "report date"),
+      Ok("2026-12-17".to_string())
+    );
+    assert_eq!(
+      parse_iso_date("2026-02-30", "report date"),
+      Err(InrDateError::InvalidDate {
+        label: "report date".to_string(),
+        value: "2026-02-30".to_string(),
+      })
+    );
+    assert!(parse_iso_date("17/12/2026", "report date").is_err());
+    assert!(parse_iso_date("", "report date").is_err());
+  }
+
+  #[test]
+  fn validate_summary_date_range_enforces_order_and_inclusive_limit() {
+    // 30-day window (29 day difference) is accepted.
+    assert_eq!(
+      validate_summary_date_range("2026-11-18", "2026-12-17"),
+      Ok(("2026-11-18".to_string(), "2026-12-17".to_string()))
+    );
+    // Same day is a valid one-day range.
+    assert_eq!(
+      validate_summary_date_range("2026-12-17", "2026-12-17"),
+      Ok(("2026-12-17".to_string(), "2026-12-17".to_string()))
+    );
+    // Largest accepted range: 366 inclusive days (365 day difference).
+    assert!(validate_summary_date_range("2025-12-17", "2026-12-17").is_ok());
+    // One day more is rejected.
+    assert_eq!(
+      validate_summary_date_range("2025-12-16", "2026-12-17"),
+      Err(InrDateError::RangeTooLong)
+    );
+    assert_eq!(
+      validate_summary_date_range("2026-12-18", "2026-12-17"),
+      Err(InrDateError::RangeReversed)
+    );
+    assert!(validate_summary_date_range("not-a-date", "2026-12-17").is_err());
+    assert!(validate_summary_date_range("2026-12-17", "2026-13-01").is_err());
   }
 }
