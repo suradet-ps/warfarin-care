@@ -1,6 +1,6 @@
 [package]
 name = "warfarin-care"
-version = "2.3.0"
+version = "2.4.0"
 description = "Warfarin Care - Clinic Management System"
 authors = ["Suradet Pratomsak"]
 edition = "2024"
