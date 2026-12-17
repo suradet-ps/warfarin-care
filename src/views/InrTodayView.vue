@@ -14,6 +14,9 @@ import {
 } from 'lucide-vue-next';
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import CriticalInrBanner, {
+  type CriticalInrItem,
+} from '#/components/inr-day/CriticalInrBanner.vue';
 import InrDayReportSheet, { type InrDayReportRow } from '#/components/inr-day/InrDayReport.vue';
 import SearchBox from '#/components/shared/SearchBox.vue';
 import VisitFormPanel from '#/components/visit/VisitFormPanel.vue';
@@ -28,9 +31,14 @@ import { dateInputToday, formatThaiDate, shiftIsoDate } from '#/utils/clinic.ts'
 
 const router = useRouter();
 const DAILY_SUMMARY_WINDOW = 30;
+// DESIGN.md: reported INR results above 5.0 or below 1.5 need a persistent
+// alert bar, not just a badge in the table.
+const CRITICAL_RESULT_HIGH = 5.0;
+const CRITICAL_RESULT_LOW = 1.5;
 const todayIso = dateInputToday();
 
 const selectedDate = ref(todayIso);
+const printedAt = ref(new Date().toISOString());
 const report = ref<InrDayReport | null>(null);
 const dailySummary = ref<InrDailySummary[]>([]);
 const loading = ref(false);
@@ -60,6 +68,35 @@ const APPOINTMENT_TYPE_LABELS: Record<string, string> = {
 const THAI_WEEKDAYS = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
 
 const summary = computed(() => report.value?.summary ?? null);
+
+function criticalResultLabel(value: number): string {
+  return value > CRITICAL_RESULT_HIGH ? 'สูงวิกฤต' : 'ต่ำวิกฤต';
+}
+
+// Derived from the unfiltered report rows so table filters can never hide a
+// reported critical result.
+const criticalResults = computed<CriticalInrItem[]>(() =>
+  (report.value?.rows ?? []).flatMap((row) => {
+    const value = row.inrValue;
+    if (
+      !row.reported ||
+      value === null ||
+      (value <= CRITICAL_RESULT_HIGH && value >= CRITICAL_RESULT_LOW)
+    ) {
+      return [];
+    }
+    return [
+      {
+        key: `${row.labNo}-${row.hn}`,
+        hn: row.hn,
+        fullName: row.fullName,
+        value,
+        enrolled: Boolean(row.enrollment),
+        label: criticalResultLabel(value),
+      },
+    ];
+  }),
+);
 
 const stats = computed(() => {
   const current = summary.value;
@@ -280,15 +317,31 @@ const reportRows = computed<InrDayReportRow[]>(() =>
   })),
 );
 
+const exportSelectionKey = computed(() =>
+  JSON.stringify({
+    date: selectedDate.value,
+    rows: reportRows.value,
+  }),
+);
 const reportCapture = ref<HTMLElement | null>(null);
 const {
   exporting: exportingPdf,
   error: pdfError,
   exportPdf,
-} = usePdfExport(reportCapture, '.report-page');
+} = usePdfExport(reportCapture, '.report-page', {
+  selectionKey: () => exportSelectionKey.value,
+});
 
 const canExportPdf = computed(() => reportRows.value.length > 0 && Boolean(reportCapture.value));
 const defaultPdfFileName = computed(() => `inr-day-${selectedDate.value}.pdf`);
+
+async function handleExportPdf() {
+  // The printed timestamp and the selection key are both stamped for this
+  // export; if the date or filters change before the file is written, the
+  // exporter aborts instead of saving a different selection.
+  printedAt.value = new Date().toISOString();
+  await exportPdf(defaultPdfFileName.value);
+}
 
 onMounted(() => {
   void refreshAll();
@@ -297,6 +350,8 @@ onMounted(() => {
 
 <template>
   <div class="inr-today-view">
+    <CriticalInrBanner v-if="criticalResults.length" :items="criticalResults" />
+
     <div class="page-toolbar">
       <div class="toolbar-group">
         <label class="date-picker">
@@ -329,7 +384,7 @@ onMounted(() => {
           type="button"
           class="btn btn-secondary"
           :disabled="!canExportPdf || exportingPdf"
-          @click="exportPdf(defaultPdfFileName)"
+          @click="handleExportPdf"
         >
           <Download :size="16" aria-hidden="true" />
           {{ exportingPdf ? 'กำลังสร้าง PDF...' : 'ส่งออก PDF' }}
@@ -663,11 +718,16 @@ onMounted(() => {
         v-if="report && reportRows.length"
         :date="selectedDate"
         :rows="reportRows"
+        :printed-at="printedAt"
       />
     </div>
 
+    <!-- Keyed by HN so switching patients mounts a fresh visit form and one
+         patient's draft can never carry over to another patient. Reopening
+         the same patient keeps the same instance and draft. -->
     <VisitFormPanel
       v-if="selectedHn"
+      :key="selectedHn"
       v-model="visitPanelOpen"
       :hn="selectedHn"
       @saved="handleVisitSaved"

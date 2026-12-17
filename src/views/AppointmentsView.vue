@@ -149,7 +149,10 @@ const {
   exporting: exportingPdf,
   error: pdfError,
   exportPdf,
-} = usePdfExport(reportCapture, '.report-page');
+} = usePdfExport(reportCapture, '.report-page', {
+  selectionKey: () =>
+    JSON.stringify({ date: selectedBucket.value?.date ?? '', rows: reportRows.value }),
+});
 
 const canExportPdf = computed(() => reportRows.value.length > 0 && Boolean(reportCapture.value));
 

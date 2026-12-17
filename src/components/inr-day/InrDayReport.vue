@@ -15,7 +15,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { useSettingsStore } from '#/stores/settings.ts';
 import { formatThaiDate } from '#/utils/clinic.ts';
 
-const props = defineProps<{ date: string; rows: InrDayReportRow[] }>();
+const props = defineProps<{ date: string; rows: InrDayReportRow[]; printedAt: string }>();
 
 const settingsStore = useSettingsStore();
 const hospitalName = ref('Warfarin Care');
@@ -24,13 +24,17 @@ void settingsStore.loadSettings().then(() => {
   hospitalName.value = settingsStore.hospitalName || hospitalName.value;
 });
 
-const generatedAt = new Date().toLocaleString('th-TH', {
-  day: 'numeric',
-  month: 'long',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-});
+// The parent stamps `printedAt` right before each export, so the PDF shows the
+// actual print time even when the report has been open for a while.
+const generatedAt = computed(() =>
+  new Date(props.printedAt).toLocaleString('th-TH', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }),
+);
 
 const reportedCount = computed(
   () => props.rows.filter((row) => row.resultStatus === 'ออกผลแล้ว').length,
@@ -117,6 +121,13 @@ const pages = computed<ReportPage[]>(() => {
     });
     start += count;
     pageNumber += 1;
+    if (start >= total) {
+      // All remaining rows were consumed by this page without leaving room
+      // for the signature footer. Emit a footer-only final page so the
+      // preparer and reviewer lines are never dropped from the PDF.
+      result.push({ rows: [], startIndex: total, pageNumber, isLast: true });
+      break;
+    }
   }
   return result;
 });
@@ -281,7 +292,7 @@ watch(
           <span>ไม่มีนัดในระบบ {{ unscheduledCount }} รายการ</span>
         </div>
 
-        <table class="report-table">
+        <table v-if="page.rows.length" class="report-table">
           <thead>
             <tr>
               <th class="col-index">ลำดับ</th>
@@ -313,6 +324,9 @@ watch(
             </tr>
           </tbody>
         </table>
+        <p v-else class="footer-only-note body-sm">
+          รายการทั้งหมด {{ props.rows.length }} รายการ
+        </p>
 
         <div v-if="page.isLast" class="report-footer">
           <div class="signature-box">
@@ -502,6 +516,11 @@ watch(
 
 .patient-hn {
   font-size: var(--typography-caption-size);
+  color: var(--color-slate);
+}
+
+.footer-only-note {
+  padding: var(--spacing-sm) 0;
   color: var(--color-slate);
 }
 

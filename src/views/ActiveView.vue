@@ -144,7 +144,7 @@ onUnmounted(() => {
       </table>
     </div>
 
-    <VisitFormPanel v-if="selectedHn" v-model="visitPanelOpen" :hn="selectedHn" @saved="handleSaved" />
+    <VisitFormPanel v-if="selectedHn" :key="selectedHn" v-model="visitPanelOpen" :hn="selectedHn" @saved="handleSaved" />
   </div>
 </template>
 
