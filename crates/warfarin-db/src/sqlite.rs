@@ -1108,6 +1108,43 @@ pub async fn get_appointment_day_load(
   })
 }
 
+/// Returns appointments on `appt_date` that count for the daily INR lab
+/// reconciliation: rows that are still `scheduled` or already `completed`,
+/// excluding soft-deleted, cancelled, and missed rows. Ordered by HN then id.
+pub async fn get_appointments_for_date(
+  pool: &SqlitePool,
+  appt_date: &str,
+) -> Result<Vec<WfAppointment>> {
+  let rows = sqlx::query(
+    "SELECT id, hn, appt_date, appt_type, status, notes, created_at \
+       FROM wf_appointments \
+      WHERE appt_date = ? \
+        AND status IN ('scheduled', 'completed') \
+        AND deleted_at IS NULL \
+      ORDER BY hn ASC, id ASC",
+  )
+  .bind(appt_date)
+  .fetch_all(pool)
+  .await
+  .context("failed to query appointments for date")?;
+
+  Ok(
+    rows
+      .iter()
+      .map(|r| WfAppointment {
+        id: r.get("id"),
+        hn: r.get("hn"),
+        appt_date: r.get("appt_date"),
+        appt_type: r.try_get("appt_type").ok(),
+        status: r.get("status"),
+        notes: r.try_get("notes").ok(),
+        created_at: r.get("created_at"),
+        is_overdue: None,
+      })
+      .collect(),
+  )
+}
+
 // wf_outcomes
 
 pub async fn record_adverse_event(
@@ -1988,5 +2025,85 @@ mod clinic_tests {
         .await
         .expect("read visit clinic_id");
     assert_eq!(stored.as_deref(), Some(clinic_id.as_str()));
+  }
+}
+
+#[cfg(test)]
+mod inr_day_tests {
+  use super::*;
+
+  async fn test_pool() -> SqlitePool {
+    let pool = SqlitePoolOptions::new()
+      .max_connections(1)
+      .connect("sqlite::memory:")
+      .await
+      .unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    pool
+  }
+
+  async fn schedule(pool: &SqlitePool, hn: &str, appt_date: &str, status: &str) -> i64 {
+    let id = schedule_appointment(
+      pool,
+      &AppointmentInput {
+        hn: hn.to_string(),
+        appt_date: appt_date.to_string(),
+        appt_type: Some("inr_check".to_string()),
+        notes: Some(format!("note-{hn}")),
+      },
+      Some("pharm1"),
+      "machine-1",
+    )
+    .await
+    .expect("schedule appointment");
+    if status != "scheduled" {
+      sqlx::query("UPDATE wf_appointments SET status = ? WHERE id = ?")
+        .bind(status)
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("update appointment status");
+    }
+    id
+  }
+
+  #[tokio::test]
+  async fn appointments_for_date_keeps_only_scheduled_and_completed_on_that_day() {
+    let pool = test_pool().await;
+    let first_a = schedule(&pool, "HN-A", "2026-12-17", "scheduled").await;
+    let second_a = schedule(&pool, "HN-A", "2026-12-17", "scheduled").await;
+    let completed_b = schedule(&pool, "HN-B", "2026-12-17", "completed").await;
+    schedule(&pool, "HN-C", "2026-12-17", "cancelled").await;
+    schedule(&pool, "HN-D", "2026-12-17", "missed").await;
+    let deleted = schedule(&pool, "HN-E", "2026-12-17", "scheduled").await;
+    sqlx::query("UPDATE wf_appointments SET deleted_at = '2026-12-17T01:00:00Z' WHERE id = ?")
+      .bind(deleted)
+      .execute(&pool)
+      .await
+      .expect("soft delete appointment");
+    schedule(&pool, "HN-F", "2026-12-18", "scheduled").await;
+
+    let appointments = get_appointments_for_date(&pool, "2026-12-17")
+      .await
+      .expect("query appointments for date");
+
+    let ids: Vec<i64> = appointments
+      .iter()
+      .map(|appointment| appointment.id)
+      .collect();
+    assert_eq!(ids, vec![first_a, second_a, completed_b]);
+    assert_eq!(appointments[0].hn, "HN-A");
+    assert_eq!(appointments[0].notes.as_deref(), Some("note-HN-A"));
+    assert_eq!(appointments[2].status, "completed");
+    assert!(
+      appointments
+        .iter()
+        .all(|appointment| appointment.is_overdue.is_none())
+    );
+
+    let other_day = get_appointments_for_date(&pool, "2026-12-19")
+      .await
+      .expect("query empty date");
+    assert!(other_day.is_empty());
   }
 }
